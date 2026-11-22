@@ -24,6 +24,8 @@ val sampleOnErrorRate = (findProperty("cohorlySampleOnErrorRate") as String?)?.t
 // Dashboard replay settings (VEL-2236): -PcohorlySampleRemoteConfig=true
 val sampleRemoteConfig = (findProperty("cohorlySampleRemoteConfig") as String?)?.toBoolean() ?: false
 val sampleCrashReporting = (findProperty("cohorlySampleCrashReporting") as String?)?.toBoolean() ?: true
+// Overhead baseline (VEL-2224): -PcohorlySampleReplay=false builds the app without sessionReplay.
+val sampleReplay = (findProperty("cohorlySampleReplay") as String?)?.toBoolean() ?: true
 
 android {
     namespace = "com.cohorly.sample"
@@ -42,6 +44,15 @@ android {
         buildConfigField("boolean", "REPLAY_REMOTE_CONFIG", "$sampleRemoteConfig")
         buildConfigField("boolean", "NATIVE_CRASH_REPORTING", "$sampleCrashReporting")
         buildConfigField("String", "COHORLY_CAPTURE_MODE", "\"$sampleCaptureMode\"")
+        buildConfigField("boolean", "SESSION_REPLAY", "$sampleReplay")
+    }
+
+    // Overhead measurements (VEL-2224) need a build that is not debuggable: the release build,
+    // signed with the debug key and not minified, installs with ./gradlew :sample:installRelease.
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
 
     buildFeatures {

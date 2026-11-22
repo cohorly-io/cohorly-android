@@ -390,9 +390,13 @@ clamped. Leaving
 set and no `cohorly-android-replay` dependency, the SDK logs a warning and only
 stamps `$session_id`.
 
-The recorder's overhead (CPU, memory, frame time) has not been measured on a
-physical device yet, only exercised on emulators: measure it on your own
-entry-level devices before turning `sampleRate` up in production.
+On a 2019 flagship (ASUS Zenfone 6, Android 11), over a fixed 60 s script,
+wireframes cost about +0.7 s of CPU per minute and +8 MB of memory (PSS), and
+screenshots +4.2 s per minute and +105 MB. Numbers and method are in the
+Cohorly monorepo's `docs/SESSION-REPLAY.md` ("Overhead on devices"), with
+the `scripts/replay-overhead/android.sh` script that produced them. Nothing
+has been measured on an entry-level device: measure on your own low-end
+devices before turning `sampleRate` up in production.
 
 - **Requirements.** Android 8.0 (API 26) or newer; below that nothing is
   recorded and `$session_id` still works.
