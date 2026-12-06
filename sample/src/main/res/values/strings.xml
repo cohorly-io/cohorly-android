@@ -14,6 +14,7 @@
     <string name="second_title">Second screen</string>
     <string name="back">Back</string>
     <string name="crash">Crash</string>
+    <string name="stroked_button">Bordered button</string>
     <string name="open_compose">Open the Compose screen</string>
     <string name="compose_title">Compose screen</string>
     <string name="compose_plain_text">This text is recorded as it is.</string>

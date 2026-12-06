@@ -100,6 +100,9 @@ class CohorlyCore(
          */
         const val FLAGS = "cohorly.flags"
 
+        /** Exposure dedupe record, scoped by distinct id (see [EXPOSURE_DEDUP_TTL_MS]). */
+        const val EXPOSURES = "cohorly.exposures"
+
         /**
          * Identifies the install this state belongs to (see [InstallGuard]).
          * Written by the platform module, never read by the core.
@@ -126,6 +129,12 @@ class CohorlyCore(
          * and 7 days.
          */
         const val FLAG_CACHE_MAX_STALE_MS = 7L * 24 * 60 * 60 * 1000
+
+        /** A (flag, value, reason, id) exposure already sent is not re-sent for this long. */
+        const val EXPOSURE_DEDUP_TTL_MS = 24L * 60 * 60 * 1000
+
+        /** Persisted exposure records kept; the oldest sent is dropped first. */
+        const val MAX_PERSISTED_EXPOSURES = 500
     }
 
     private val apiHost: String = apiHost.trimEnd('/')
@@ -187,11 +196,12 @@ class CohorlyCore(
     private val flagListeners = LinkedHashMap<Long, (Map<String, FlagResult>) -> Unit>()
 
     /**
-     * `"<key>:<value>"` pairs already reported as `$feature_flag_called` for
-     * the current identity. In-memory only (never persisted) and cleared by
-     * [setIdentity]/[reset], so a new identity re-reports its exposures once.
+     * `"<key>:<value>"` -> epoch ms already reported as `$feature_flag_called`
+     * for the current identity, oldest first. Persisted under
+     * [Keys.EXPOSURES] and honored for [EXPOSURE_DEDUP_TTL_MS], so a relaunch
+     * does not re-report; cleared (memory and disk) by [setIdentity]/[reset].
      */
-    private val reportedExposures = HashSet<String>()
+    private val reportedExposures = LinkedHashMap<String, Long>()
 
     /**
      * Where the currently served flag set came from (null until flags load).
@@ -287,6 +297,7 @@ class CohorlyCore(
         if (config.flagPersistence != FlagPersistenceMode.networkOnly) {
             loadPersistedFlagsLocked()
         }
+        loadPersistedExposuresLocked()
 
         automaticEvents = if (config.trackAutomaticEvents) {
             AutomaticEvents(this, storage, clock).also { it.start(deviceInfo.appVersion()) }
@@ -340,7 +351,7 @@ class CohorlyCore(
             storage.set(Keys.DISTINCT_ID, distinctId)
             storage.set(Keys.ANONYMOUS, "0")
             // Exposures are per-identity: the new user must report its own.
-            reportedExposures.clear()
+            clearExposuresLocked()
             // Flags are per-identity too: drop the previous identity's values
             // (memory and disk) BEFORE the new id's reload runs, so they can
             // never be served to the new identity - including under networkOnly,
@@ -407,7 +418,7 @@ class CohorlyCore(
             flagPersistedAt = null
             flagRequestSeq += 1
             storage.set(Keys.FLAGS, null)
-            reportedExposures.clear()
+            clearExposuresLocked()
             // Inside the lock, with the new id: a tracked event or a replay
             // chunk never pairs the new identity with the old session.
             replay?.rotate(distinctId)
@@ -612,15 +623,24 @@ class CohorlyCore(
      * Marks [key] as exposed and returns the `$feature_flag_response` value
      * plus the provenance to report, or null when nothing should be tracked
      * (exposure events off, or this key/value pair was already reported for
-     * the current identity). Dedupe keys on (key, value) only, so the same
-     * value served first from persistence and then from the network is
-     * reported exactly once.
+     * the current identity). Dedupe keys on (key, value, reason): the same
+     * triple served first from persistence and then from the network is
+     * reported exactly once, while a reason change (inactive -> rule at
+     * experiment start) always reports again.
      *
      * Must be called while holding [lock].
      */
     private fun exposureFor(key: String, flag: FlagResult): FlagExposure? {
-        if (!config.sendExposureEvents) return null
-        if (!reportedExposures.add("$key:${flag.variant ?: flag.enabled}")) return null
+        // Opted out: nothing is sent, so nothing is marked as sent either.
+        if (!config.sendExposureEvents || optedOut) return null
+        val dedupeKey = "$key\u001f${flag.variant ?: flag.enabled}\u001f${flag.reason}"
+        val nowMs = clock.nowMillis()
+        val sentAt = reportedExposures[dedupeKey]
+        if (sentAt != null && nowMs >= sentAt && nowMs - sentAt <= EXPOSURE_DEDUP_TTL_MS) return null
+        reportedExposures.remove(dedupeKey)
+        reportedExposures[dedupeKey] = nowMs
+        pruneExposuresLocked(nowMs)
+        persistExposuresLocked()
         val persisted = flagSource == FlagSource.persistence
         return FlagExposure(
             response = flag.variant ?: flag.enabled,
@@ -628,6 +648,63 @@ class CohorlyCore(
             persistedAt = if (persisted) flagPersistedAt else null,
             ttlMs = if (persisted) flagCacheTtlMs else null,
         )
+    }
+
+    private fun pruneExposuresLocked(nowMs: Long) {
+        val it = reportedExposures.entries.iterator()
+        while (it.hasNext()) {
+            val sentAt = it.next().value
+            if (nowMs < sentAt || nowMs - sentAt > EXPOSURE_DEDUP_TTL_MS) it.remove()
+        }
+        while (reportedExposures.size > MAX_PERSISTED_EXPOSURES) {
+            val oldest = reportedExposures.keys.first()
+            reportedExposures.remove(oldest)
+        }
+    }
+
+    /** Best effort: a failing store keeps the in-memory dedupe. */
+    private fun persistExposuresLocked() {
+        try {
+            val entries = JSONArray()
+            for ((k, sentAt) in reportedExposures) {
+                entries.put(JSONArray().put(k).put(sentAt))
+            }
+            storage.set(
+                Keys.EXPOSURES,
+                JSONObject().put("distinct_id", distinctId).put("entries", entries).toString(),
+            )
+        } catch (_: Exception) {
+            // The in-memory dedupe still applies.
+        }
+    }
+
+    private fun clearExposuresLocked() {
+        reportedExposures.clear()
+        try {
+            storage.set(Keys.EXPOSURES, null)
+        } catch (_: Exception) {
+            // Best effort.
+        }
+    }
+
+    /** A missing, foreign-id or corrupt record leaves the dedupe empty. */
+    private fun loadPersistedExposuresLocked() {
+        try {
+            val raw = storage.get(Keys.EXPOSURES) ?: return
+            val record = JSONObject(raw)
+            if (record.optString("distinct_id") != distinctId) return
+            val entries = record.getJSONArray("entries")
+            val loaded = ArrayList<Pair<String, Long>>()
+            for (i in 0 until entries.length()) {
+                val pair = entries.getJSONArray(i)
+                loaded.add(pair.getString(0) to pair.getLong(1))
+            }
+            loaded.sortBy { it.second }
+            for ((k, sentAt) in loaded) reportedExposures[k] = sentAt
+            pruneExposuresLocked(clock.nowMillis())
+        } catch (_: Exception) {
+            reportedExposures.clear()
+        }
     }
 
     /**

@@ -36,6 +36,7 @@ private val RESTORE_CLEARED_KEYS = listOf(
     CohorlyCore.Keys.EVENT_QUEUE,
     CohorlyCore.Keys.ENGAGE_QUEUE,
     CohorlyCore.Keys.FLAGS,
+    CohorlyCore.Keys.EXPOSURES,
     AutomaticEvents.Keys.DID_FIRST_OPEN,
     AutomaticEvents.Keys.LAST_VERSION,
 )

@@ -309,6 +309,135 @@ class FeatureFlagsTest {
     }
 
     @Test
+    fun `an exposure survives a relaunch for 24 hours, identify and reset release it`() {
+        val transport = MockTransport()
+        val storage = InMemoryStorage()
+        val clock = MockClock()
+
+        fun launch() = makeCore(
+            storage = storage,
+            transport = transport,
+            clock = clock,
+            flagsFetcher = MockFlagsFetcher(SAMPLE_FLAGS),
+        )
+
+        fun read(core: CohorlyCore) {
+            core.reloadFeatureFlags()
+            core.getFeatureFlag("checkout-copy")
+            core.flush()
+        }
+
+        read(launch())
+        assertEquals(1, exposures(transport).size)
+
+        // Relaunch: a new instance over the same storage stays silent.
+        read(launch())
+        assertEquals(1, exposures(transport).size)
+
+        clock.nowMs += CohorlyCore.EXPOSURE_DEDUP_TTL_MS - 1
+        read(launch())
+        assertEquals(1, exposures(transport).size)
+
+        clock.nowMs += 2
+        val core = launch()
+        read(core)
+        assertEquals(2, exposures(transport).size)
+
+        core.identify("user-7")
+        core.getFeatureFlag("checkout-copy")
+        core.flush()
+        assertEquals(3, exposures(transport).size)
+
+        val relaunched = launch()
+        read(relaunched)
+        assertEquals(3, exposures(transport).size)
+
+        relaunched.reset()
+        relaunched.getFeatureFlag("checkout-copy")
+        relaunched.flush()
+        assertEquals(4, exposures(transport).size)
+    }
+
+    @Test
+    fun `the evaluation reason is part of the dedupe key`() {
+        val transport = MockTransport()
+        val storage = InMemoryStorage()
+        fun flags(reason: String) =
+            """{"flags":{"exp":{"enabled":false,"variant":null,"payload":null,"reason":"$reason"}}}"""
+        fun launch(reason: String) = makeCore(
+            storage = storage,
+            transport = transport,
+            flagsFetcher = MockFlagsFetcher(flags(reason)),
+        )
+
+        val inactive = launch("flag_inactive")
+        inactive.reloadFeatureFlags()
+        inactive.getFeatureFlag("exp")
+        inactive.getFeatureFlag("exp")
+        inactive.flush()
+        assertEquals(1, exposures(transport).size)
+
+        // Experiment starts: same flag and value, new reason, new instance.
+        val started = launch("rule:0")
+        started.reloadFeatureFlags()
+        started.getFeatureFlag("exp")
+        started.getFeatureFlag("exp")
+        started.flush()
+        assertEquals(2, exposures(transport).size)
+
+        // Same session: the reason changes after a reload.
+        val fetcher = MockFlagsFetcher(flags("rule:0"))
+        val live = makeCore(storage = storage, transport = transport, flagsFetcher = fetcher)
+        live.reloadFeatureFlags()
+        live.getFeatureFlag("exp")
+        live.flush()
+        assertEquals(2, exposures(transport).size)
+        fetcher.response = flags("holdout:h1")
+        live.reloadFeatureFlags()
+        live.getFeatureFlag("exp")
+        live.flush()
+        assertEquals(3, exposures(transport).size)
+    }
+
+    @Test
+    fun `an opted-out read is not marked as sent`() {
+        val transport = MockTransport()
+        val storage = InMemoryStorage()
+        val core = makeCore(
+            storage = storage,
+            transport = transport,
+            flagsFetcher = MockFlagsFetcher(SAMPLE_FLAGS),
+        )
+        core.reloadFeatureFlags()
+        core.optOutTracking()
+        core.getFeatureFlag("checkout-copy")
+        core.optInTracking()
+        core.getFeatureFlag("checkout-copy")
+        core.getFeatureFlag("checkout-copy")
+        core.flush()
+        assertEquals(1, exposures(transport).size)
+    }
+
+    @Test
+    fun `a corrupt exposure record is ignored and the value is part of the key`() {
+        val transport = MockTransport()
+        val storage = InMemoryStorage()
+        storage.set(CohorlyCore.Keys.EXPOSURES, "{not json")
+        val fetcher = MockFlagsFetcher(SAMPLE_FLAGS)
+        val core = makeCore(storage = storage, transport = transport, flagsFetcher = fetcher)
+        core.reloadFeatureFlags()
+        core.getFeatureFlag("checkout-copy")
+
+        fetcher.response =
+            """{"flags":{"checkout-copy":{"enabled":true,"variant":"calm","reason":"cohort"}}}"""
+        core.reloadFeatureFlags()
+        core.getFeatureFlag("checkout-copy")
+        core.flush()
+
+        assertEquals(2, exposures(transport).size)
+    }
+
+    @Test
     fun `exposure events can be disabled`() {
         val transport = MockTransport()
         val core = makeCore(

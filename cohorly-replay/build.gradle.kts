@@ -2,7 +2,6 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.library")
-    id("org.jetbrains.kotlin.android")
     // Only the tests write @Composable code; the main source set calls no composable.
     id("org.jetbrains.kotlin.plugin.compose")
     `maven-publish`
@@ -50,7 +49,7 @@ dependencies {
     compileOnly("androidx.compose.ui:ui:1.0.0")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.robolectric:robolectric:4.16")
+    testImplementation("org.robolectric:robolectric:4.18.1")
     // Pinned: the screenshot mask reads Compose internals by reflection (ComposeImageMask.kt),
     // and a test fails when this version moves them.
     testImplementation(platform("androidx.compose:compose-bom:$composeBom"))

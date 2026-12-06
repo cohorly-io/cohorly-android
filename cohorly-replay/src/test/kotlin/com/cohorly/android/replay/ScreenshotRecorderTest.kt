@@ -65,6 +65,7 @@ class ScreenshotRecorderTest {
     private lateinit var content: LinearLayout
     private lateinit var capturer: ScreenshotCapturer
     private var recorder: ReplayRecorder? = null
+    private var keyboard = KeyboardState.CLOSED
 
     private fun startAndInstall(more: (LinearLayout) -> Unit = {}) {
         activity = Robolectric.buildActivity(Activity::class.java).setup().get()
@@ -94,6 +95,7 @@ class ScreenshotRecorderTest {
             rootViewSource = roots,
             throttleDelayMs = 0,
             screenshots = capturer,
+            keyboardReader = { _, _ -> keyboard },
         ).also { it.install() }
         idleMain()
     }
@@ -163,6 +165,24 @@ class ScreenshotRecorderTest {
         assertEquals(screenshot.getInt("id"), updated.getInt("id"))
         assertTrue(updated.getString("base64").startsWith("data:image/webp;base64,"))
         assertFalse(updated.getString("base64") == screenshot.getString("base64"))
+    }
+
+    @Test
+    fun `in screenshot mode the keyboard follows the screenshot's events, and a still screen still sends a change`() {
+        startAndInstall()
+        keyboard = KeyboardState(open = true, height = 280)
+        pixels.color = Color.BLUE
+        capture()
+        // Same image, keyboard closed: no snapshot event, only the close.
+        keyboard = KeyboardState.CLOSED
+        capture()
+        shipChunk()
+
+        val events = session.events()
+        assertEquals(listOf(4, 2, 3, 5, 5), types(events))
+        val payloads = events.drop(3).map { it.getJSONObject("data").getJSONObject("payload") }
+        assertEquals(listOf(true, false), payloads.map { it.getBoolean("open") })
+        assertEquals(280, payloads[0].getInt("height"))
     }
 
     @Test

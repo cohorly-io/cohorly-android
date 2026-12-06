@@ -15,8 +15,9 @@ data class ErrorCut(val sessionId: String, val events: List<JSONObject>)
  *
  * The buffer is a list of segments. Each one starts at a Meta event (type 4,
  * the start of a full snapshot) and holds every event after it until the
- * next Meta. Its leading Meta and FullSnapshot (type 2) are screen state
- * (`lead`); everything else (a Mutation, a touch) is activity. An event that
+ * next Meta. Its leading Meta and FullSnapshot (type 2), and the `keyboard`
+ * event sent with that snapshot, are screen state (`lead`); everything else
+ * (a Mutation, a touch, a later keyboard change) is activity. An event that
  * arrives with no segment open is dropped: on its own it is unusable.
  *
  * [cut] returns the window an error sends: it always starts at a Meta +
@@ -37,7 +38,7 @@ class ErrorBuffer(private val clock: CohorlyClock, private val maxBytes: Long = 
     private class Segment(val start: Long) {
         val events = ArrayList<JSONObject>()
 
-        /** How many leading events are screen state (Meta, FullSnapshot), not activity. */
+        /** How many leading events are screen state (Meta, FullSnapshot, its keyboard), not activity. */
         var lead = 0
 
         /** Timestamp of the first activity event, or null while there is none. */
@@ -60,6 +61,13 @@ class ErrorBuffer(private val clock: CohorlyClock, private val maxBytes: Long = 
 
     /** The `data` of the last full snapshot buffered: a different one is a screen change, so activity. */
     private var lastFullSnapshot: String? = null
+
+    /** The keyboard height (0 closed) the last full snapshot came with: a snapshot that differs only by its keyboard is a screen change too. */
+    private var snapshotKeyboard = 0
+
+    /** The keyboard of the snapshot before the last one, while the last one's is not known yet; null: nothing to compare with. */
+    private var keyboardToCompare: Int? = null
+    private var awaitingSnapshotKeyboard = false
 
     /** When the last [cut] happened, for [SEND_GAP_MS]. Kept across sessions, like the web SDK. */
     private var lastSendAt: Long? = null
@@ -88,6 +96,8 @@ class ErrorBuffer(private val clock: CohorlyClock, private val maxBytes: Long = 
             this.sessionId = sessionId
         }
         for (event in events) push(event)
+        // A snapshot whose group carried no keyboard event has the keyboard closed.
+        resolveSnapshotKeyboard(0)
         enforceBound()
     }
 
@@ -185,6 +195,9 @@ class ErrorBuffer(private val clock: CohorlyClock, private val maxBytes: Long = 
         dirtySinceSend = true
         needsCheckout = false
         lastFullSnapshot = null
+        snapshotKeyboard = 0
+        keyboardToCompare = null
+        awaitingSnapshotKeyboard = false
     }
 
     private fun push(event: JSONObject) {
@@ -216,6 +229,8 @@ class ErrorBuffer(private val clock: CohorlyClock, private val maxBytes: Long = 
         current.bytes += size
         bytes += size
         val state = type == FULL_SNAPSHOT
+        val keyboardOfSnapshot = isSnapshotKeyboard(current, event)
+        if (!keyboardOfSnapshot) resolveSnapshotKeyboard(0)
         if (state && current.firstActivity == null) {
             current.lead += 1
             // A full snapshot of a changed screen (another Activity, a reshaped
@@ -223,12 +238,52 @@ class ErrorBuffer(private val clock: CohorlyClock, private val maxBytes: Long = 
             // of the same screen.
             val data = event.optJSONObject(DATA)?.toString()
             if (lastFullSnapshot != null && data != lastFullSnapshot) dirtySinceSend = true
+            keyboardToCompare = if (lastFullSnapshot == null) null else snapshotKeyboard
+            awaitingSnapshotKeyboard = true
             lastFullSnapshot = data
+        } else if (keyboardOfSnapshot) {
+            // The open keyboard the recorder sends again with every full snapshot
+            // (VEL-2174) is that screen's state: an idle screen with the keyboard
+            // open must not look busy, and a cut must keep it with its snapshot.
+            // A different keyboard than the last snapshot's is news, though.
+            current.lead += 1
+            resolveSnapshotKeyboard(keyboardHeight(event))
         } else if (!state) {
             if (current.firstActivity == null) current.firstActivity = timestampOf(event, now)
             dirtySinceCheckout = true
             dirtySinceSend = true
         }
+    }
+
+    /** The last snapshot's keyboard is known: [height] (0 closed). */
+    private fun resolveSnapshotKeyboard(height: Int) {
+        if (!awaitingSnapshotKeyboard) return
+        awaitingSnapshotKeyboard = false
+        val previous = keyboardToCompare
+        if (previous != null && previous != height) dirtySinceSend = true
+        keyboardToCompare = null
+        snapshotKeyboard = height
+    }
+
+    /** The `height` of a `keyboard` event, 0 when it closes. */
+    private fun keyboardHeight(event: JSONObject): Int {
+        val payload = event.optJSONObject(DATA)?.optJSONObject("payload") ?: return 0
+        return if (payload.optBoolean("open", false)) payload.optInt("height", 0) else 0
+    }
+
+    /**
+     * A `keyboard` Custom event right after [current]'s FullSnapshot, at its
+     * timestamp, with no activity in between ([event] is already appended).
+     */
+    private fun isSnapshotKeyboard(current: Segment, event: JSONObject): Boolean {
+        if (event.optInt(TYPE, -1) != CUSTOM || current.firstActivity != null) return false
+        if (event.optJSONObject(DATA)?.optString("tag") != KEYBOARD_TAG) return false
+        val index = current.events.size - 1
+        if (current.lead != index || index == 0) return false
+        val previous = current.events[index - 1]
+        return previous.optInt(TYPE, -1) == FULL_SNAPSHOT &&
+            previous.has(TIMESTAMP) &&
+            previous.optLong(TIMESTAMP) == event.optLong(TIMESTAMP, Long.MIN_VALUE)
     }
 
     private fun enforceBound() {
@@ -284,6 +339,9 @@ class ErrorBuffer(private val clock: CohorlyClock, private val maxBytes: Long = 
 
         /** Tag of the Custom event that closes every cut, at the moment of the error. */
         const val ERROR_TAG = "error"
+
+        /** Tag of the Custom event of the software keyboard (docs/SESSION-REPLAY.md "Mobile"). */
+        const val KEYBOARD_TAG = "keyboard"
 
         private const val TYPE = "type"
         private const val TIMESTAMP = "timestamp"

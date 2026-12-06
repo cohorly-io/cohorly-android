@@ -403,4 +403,227 @@ class WireframeBuilderTest {
         assertNotEquals(0, root.getInt("width"))
         assertNotEquals(0, root.getInt("height"))
     }
+
+    // MARK: GradientDrawable stroke (VEL-2174)
+
+    /** The window at [density] px per dp, its gradient strokes read by [strokeOf]. */
+    private fun buildWith(
+        density: Float = 2f,
+        strokeOf: (GradientDrawable) -> GradientStroke? = GradientStrokeReader::read,
+    ): JSONObject {
+        idleMain()
+        val builder = WireframeBuilder(ids, maskAllImages = true, strokeOf = strokeOf).apply { this.density = density }
+        return requireNotNull(builder.window(activity.root, secure = false)).toJson()
+    }
+
+    private fun stroked(widthPx: Int, color: Int, fill: Int = Color.WHITE) = GradientDrawable().apply {
+        setColor(fill)
+        setStroke(widthPx, color)
+    }
+
+    private fun JSONObject.style(): JSONObject = optJSONObject("style") ?: JSONObject()
+
+    @Test
+    fun `a stroke on a layer inset to draw a line is not a border of the whole view`() {
+        val underline = add(
+            View(activity).apply {
+                background = LayerDrawable(arrayOf(ColorDrawable(Color.WHITE), stroked(6, 0xFF112233.toInt()))).apply {
+                    setLayerInset(1, -10, -10, -10, 0)
+                }
+            },
+        )
+
+        assertFalse(find(buildWith(density = 2f), underline).style().has("borderWidth"))
+    }
+
+    @Test
+    fun `a stroke on a layer inset with start or end is not a border of the whole view`() {
+        fun layered(configure: LayerDrawable.() -> Unit) = add(
+            View(activity).apply {
+                background = LayerDrawable(arrayOf(ColorDrawable(Color.WHITE), stroked(6, 0xFF112233.toInt())))
+                    .apply(configure)
+            },
+        )
+        val start = layered { setLayerInsetStart(1, 10) }
+        val end = layered { setLayerInsetEnd(1, 10) }
+
+        val root = buildWith(density = 2f)
+
+        assertFalse(find(root, start).style().has("borderWidth"))
+        assertFalse(find(root, end).style().has("borderWidth"))
+    }
+
+    @Test
+    fun `a stroke inside an inset drawable is not a border of the whole view`() {
+        val inset =
+            add(View(activity).apply { background = InsetDrawable(stroked(6, 0xFF112233.toInt()), 0, 0, 0, 10) })
+        val flush = add(View(activity).apply { background = InsetDrawable(stroked(6, 0xFF112233.toInt()), 0) })
+
+        val root = buildWith(density = 2f)
+
+        assertFalse(find(root, inset).style().has("borderWidth"))
+        assertEquals(3, find(root, flush).style().getInt("borderWidth"))
+    }
+
+    @Test
+    fun `padding of the wrapped shape alone is not an inset, so its border stays`() {
+        val padded = stroked(6, 0xFF112233.toInt()).apply { setPadding(12, 8, 12, 8) }
+        val view = add(View(activity).apply { background = InsetDrawable(padded, 0) })
+
+        assertEquals(3, find(buildWith(density = 2f), view).style().getInt("borderWidth"))
+    }
+
+    @Test
+    fun `an inset or offset gradient still gives the corner radius, only its border is left out`() {
+        fun rounded() = stroked(6, 0xFF112233.toInt()).apply { cornerRadius = 16f }
+        val inset = add(View(activity).apply { background = InsetDrawable(rounded(), 0, 0, 0, 10) })
+        val layer = add(
+            View(activity).apply {
+                background = LayerDrawable(arrayOf(rounded())).apply { setLayerInset(0, 0, 0, 0, 10) }
+            },
+        )
+
+        val root = buildWith(density = 2f)
+
+        for (view in listOf(inset, layer)) {
+            val style = find(root, view).style()
+            assertEquals(8, style.getInt("borderRadius"))
+            assertFalse(style.has("borderWidth"))
+        }
+    }
+
+    @Test
+    fun `a stroke on an oval, a ring or a line is not a rectangular border`() {
+        val views = listOf(GradientDrawable.OVAL, GradientDrawable.RING, GradientDrawable.LINE).map { shape ->
+            add(View(activity).apply { background = stroked(6, 0xFF112233.toInt()).apply { this.shape = shape } })
+        }
+        val rect = add(View(activity).apply { background = stroked(6, 0xFF112233.toInt()) })
+
+        val root = buildWith(density = 2f)
+
+        for (view in views) assertFalse(find(root, view).style().has("borderWidth"))
+        assertEquals(3, find(root, rect).style().getInt("borderWidth"))
+    }
+
+    @Test
+    fun `a gradient's stroke is the border in dp, through layer lists, state lists, ripples and wrappers`() {
+        val plain = add(View(activity).apply { background = stroked(6, 0xFF112233.toInt(), fill = 0xFFFFEE00.toInt()) })
+        val layered = add(
+            View(activity).apply {
+                // A shadow or fill layer under the shape, a common layer list.
+                background = LayerDrawable(arrayOf(ColorDrawable(Color.WHITE), stroked(6, 0xFF112233.toInt())))
+            },
+        )
+        val stateList = add(
+            View(activity).apply {
+                background = StateListDrawable().apply { addState(intArrayOf(), stroked(6, 0xFF112233.toInt())) }
+            },
+        )
+        val ripple = add(
+            View(activity).apply {
+                background = RippleDrawable(
+                    ColorStateList.valueOf(Color.GRAY),
+                    InsetDrawable(stroked(6, 0xFF112233.toInt()), 0),
+                    ColorDrawable(Color.WHITE),
+                )
+            },
+        )
+        val wrapped = add(
+            View(activity).apply {
+                background = android.graphics.drawable.ScaleDrawable(stroked(6, 0xFF112233.toInt()), 0, -1f, -1f)
+            },
+        )
+        val hairline = add(View(activity).apply { background = stroked(1, 0xFF112233.toInt()) })
+
+        val root = buildWith(density = 2f)
+
+        for (view in listOf(plain, layered, stateList, ripple, wrapped)) {
+            val style = find(root, view).style()
+            assertEquals(3, style.optInt("borderWidth"))
+            assertEquals("#112233", style.optString("borderColor"))
+        }
+        // The fill is still the background color.
+        assertEquals("#FFEE00", find(root, plain).style().getString("backgroundColor"))
+        // Half a dp is still a border.
+        assertEquals(1, find(root, hairline).style().getInt("borderWidth"))
+
+        // A 2dp stroke at 2.625 px/dp is 5 px: 1.9 dp is drawn as 2, not truncated to 1.
+        val twoDp = add(View(activity).apply { background = stroked(5, 0xFF112233.toInt()) })
+        assertEquals(2, find(buildWith(density = 2.625f), twoDp).style().getInt("borderWidth"))
+    }
+
+    @Test
+    fun `no stroke, a zero width or a transparent stroke color adds no border`() {
+        val noStroke = add(View(activity).apply { background = GradientDrawable().apply { setColor(Color.WHITE) } })
+        val zeroWidth = add(View(activity).apply { background = stroked(0, 0xFF112233.toInt()) })
+        val transparent = add(View(activity).apply { background = stroked(6, Color.TRANSPARENT) })
+
+        val root = buildWith()
+
+        for (view in listOf(noStroke, zeroWidth, transparent)) {
+            val style = find(root, view).style()
+            assertFalse(style.has("borderWidth"))
+            assertFalse(style.has("borderColor"))
+            assertEquals("#FFFFFF", style.getString("backgroundColor"))
+        }
+    }
+
+    @Test
+    fun `a stroke color with some alpha is its RGB, like background colors`() {
+        val view = add(View(activity).apply { background = stroked(4, 0x80112233.toInt()) })
+
+        assertEquals("#112233", find(buildWith(), view).style().getString("borderColor"))
+    }
+
+    @Test
+    fun `the reflection reads the stroke's width and color, null without one`() {
+        val stroke = requireNotNull(GradientStrokeReader.read(stroked(7, 0xFF445566.toInt())))
+        assertEquals(7f, stroke.widthPx)
+        assertEquals(0xFF445566.toInt(), stroke.color)
+
+        assertNull(GradientStrokeReader.read(GradientDrawable().apply { setColor(Color.WHITE) }))
+    }
+
+    @Test
+    fun `a stroke that cannot be read leaves the border out and the fill as it was`() {
+        val view = add(View(activity).apply { background = stroked(6, 0xFF112233.toInt(), fill = 0xFF00AA00.toInt()) })
+        val button = add(
+            Button(activity).apply {
+                text = "Pay"
+                background = stroked(6, 0xFF112233.toInt())
+            },
+        )
+
+        val root = buildWith(strokeOf = { throw IllegalAccessException("hidden API") })
+
+        val style = find(root, view).style()
+        assertFalse(style.has("borderWidth"))
+        assertEquals("#00AA00", style.getString("backgroundColor"))
+        // The button keeps the default border.
+        assertEquals(1, find(root, button).style().getInt("borderWidth"))
+        assertEquals("#000000", find(root, button).style().getString("borderColor"))
+    }
+
+    @Test
+    fun `a button with a stroked gradient background has the stroke as its border, one without keeps the default`() {
+        val stroke = add(
+            Button(activity).apply {
+                text = "Pay"
+                background = stroked(4, 0xFFAA0000.toInt())
+            },
+        )
+        val plain = add(
+            Button(activity).apply {
+                text = "Cancel"
+                background = GradientDrawable().apply { setColor(Color.WHITE) }
+            },
+        )
+
+        val root = buildWith(density = 2f)
+
+        assertEquals(2, find(root, stroke).style().getInt("borderWidth"))
+        assertEquals("#AA0000", find(root, stroke).style().getString("borderColor"))
+        assertEquals(1, find(root, plain).style().getInt("borderWidth"))
+        assertEquals("#000000", find(root, plain).style().getString("borderColor"))
+    }
 }

@@ -67,6 +67,7 @@ class ErrorModeRecorderTest {
     private lateinit var activity: Activity
     private lateinit var label: TextView
     private var recorder: ReplayRecorder? = null
+    private var keyboard = KeyboardState.CLOSED
 
     private fun startScreen() {
         activity = Robolectric.buildActivity(Activity::class.java).setup().get()
@@ -88,6 +89,7 @@ class ErrorModeRecorderTest {
             uptimeMillis = { 0L },
             rootViewSource = roots,
             throttleDelayMs = 0,
+            keyboardReader = { _, _ -> keyboard },
         ).also { it.install() }
         idleMain()
     }
@@ -139,6 +141,30 @@ class ErrorModeRecorderTest {
 
         assertTrue(session.queued.isEmpty())
         assertTrue(base.attempts.isEmpty())
+    }
+
+    @Test
+    fun `the keyboard goes into the error buffer after the capture's change, and after the send's snapshot`() {
+        startScreen()
+        install()
+        keyboard = KeyboardState(open = true, height = 300)
+        changeLabel("Total 20")
+        session.report(false)
+
+        assertTrue(base.attempts.isEmpty())
+        val first = session.queued.single().second
+        val tagged = first.map { it.getInt("type") to it.getJSONObject("data").optString("tag") }
+        val mutation = tagged.indexOf(3 to "")
+        val keyboardEvent = tagged.indexOf(5 to "keyboard")
+        assertTrue("a Mutation then the keyboard: $tagged", mutation >= 0 && keyboardEvent == mutation + 1)
+
+        // The send asked for a full snapshot: the open keyboard follows it into the next cut.
+        idleMain()
+        advance(ErrorBuffer.SEND_GAP_MS)
+        changeLabel("Total 30")
+        session.report(false)
+        val second = session.queued[1].second.map { it.getInt("type") to it.getJSONObject("data").optString("tag") }
+        assertEquals(listOf(4 to "", 2 to "", 5 to "keyboard"), second.take(3))
     }
 
     @Test

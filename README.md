@@ -38,7 +38,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.cohorly-io.cohorly-android:cohorly-android:v0.5.0")
+    implementation("com.github.cohorly-io.cohorly-android:cohorly-android:v0.6.0")
 }
 ```
 
@@ -51,7 +51,7 @@ cd sdks/android
 
 ```kotlin
 dependencies {
-    implementation("com.cohorly:cohorly-android:0.5.0") // mavenLocal()
+    implementation("com.cohorly:cohorly-android:0.6.0") // mavenLocal()
 }
 ```
 
@@ -363,9 +363,9 @@ app without it carries no replay code:
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.cohorly-io.cohorly-android:cohorly-android:v0.5.0")
-    implementation("com.github.cohorly-io.cohorly-android:cohorly-android-replay:v0.5.0")
-    // or, from mavenLocal(): com.cohorly:cohorly-android-replay:0.5.0
+    implementation("com.github.cohorly-io.cohorly-android:cohorly-android:v0.6.0")
+    implementation("com.github.cohorly-io.cohorly-android:cohorly-android-replay:v0.6.0")
+    // or, from mavenLocal(): com.cohorly:cohorly-android-replay:0.6.0
 }
 ```
 
@@ -392,7 +392,8 @@ stamps `$session_id`.
 
 On a 2019 flagship (ASUS Zenfone 6, Android 11), over a fixed 60 s script,
 wireframes cost about +0.7 s of CPU per minute and +8 MB of memory (PSS), and
-screenshots +4.2 s per minute and +105 MB. Numbers and method are in the
+screenshots about +5 s per minute, +28 MB of PSS and +16 MB of peak memory
+(RSS). Numbers and method are in the
 Cohorly monorepo's `docs/SESSION-REPLAY.md` ("Overhead on devices"), with
 the `scripts/replay-overhead/android.sh` script that produced them. Nothing
 has been measured on an entry-level device: measure on your own low-end
@@ -405,8 +406,9 @@ devices before turning `sampleRate` up in production.
   (bottom sheets included) and PopupWindows (menus, spinners' lists), stacked
   by window type in one snapshot. The screen name is the Activity of the
   topmost Activity or Dialog window. Windows of other apps and of the system
-  (the keyboard, notifications, permission dialogs) are never recorded, and
-  nothing is captured while the app is in background.
+  (the keyboard's keys, notifications, permission dialogs) are never recorded,
+  and nothing is captured while the app is in background. The keyboard shows
+  in the player as a block of its height while it is open.
 - **What is recorded.** Those windows at most once per second while the
   screen changes and never while it is still, plus touch start/end with the
   touched view. A full snapshot at the start of each session, on the return

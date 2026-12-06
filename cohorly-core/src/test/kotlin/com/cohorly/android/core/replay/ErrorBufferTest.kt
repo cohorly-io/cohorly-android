@@ -199,6 +199,100 @@ class ErrorBufferTest {
         assertTrue(buffer.checkoutDue())
     }
 
+    private fun keyboard(at: Long = clock.nowMs, open: Boolean = true) = JSONObject()
+        .put("type", ErrorBuffer.CUSTOM)
+        .put("timestamp", at)
+        .put(
+            "data",
+            JSONObject().put("tag", "keyboard").put(
+                "payload",
+                JSONObject().put("open", open).apply {
+                    if (open) put("height", 300)
+                },
+            ),
+        )
+
+    /** A Meta + FullSnapshot followed by the open keyboard the recorder sends again with it (VEL-2174). */
+    private fun ErrorBuffer.snapshotWithKeyboard(tag: String) =
+        add(session, listOf(meta(tag = tag), full(tag = tag), keyboard()))
+
+    private fun List<JSONObject>.keyboards(): List<Long> =
+        filter { it.getJSONObject("data").optString("tag") == "keyboard" }.map { it.getLong("timestamp") }
+
+    @Test
+    fun `the keyboard sent with a full snapshot is screen state, a later keyboard change is activity`() {
+        val buffer = ErrorBuffer(clock)
+        buffer.snapshotWithKeyboard("a")
+        clock.advance(60_000)
+        assertFalse("an idle screen with the keyboard open needs no checkout", buffer.checkoutDue())
+
+        buffer.add(session, listOf(keyboard(open = false)))
+        clock.advance(30_000)
+        assertTrue("closing the keyboard is activity", buffer.checkoutDue())
+    }
+
+    @Test
+    fun `the open keyboard after a cut's fresh snapshot is not news, and an idle start keeps it`() {
+        val buffer = ErrorBuffer(clock)
+        buffer.snapshotWithKeyboard("a")
+        buffer.activity("m")
+        assertTrue(buffer.cut(session) != null)
+
+        buffer.snapshotWithKeyboard("a")
+        clock.advance(90_000)
+        assertNull("the same screen and keyboard again is no reason to send", buffer.cut(session))
+
+        buffer.activity("m2")
+        val cut = buffer.cut(session)!!.events
+        // The idle start (90 s old) is stamped at the cutoff, its keyboard with it.
+        assertEquals(listOf(clock.nowMs - ErrorBuffer.WINDOW_MS), cut.keyboards())
+        assertEquals(listOf("4:a", "2:a", "3:m2"), cut.tags())
+    }
+
+    @Test
+    fun `a snapshot whose keyboard differs from the previous snapshot's is news, closed included`() {
+        val buffer = ErrorBuffer(clock)
+        fun snapshot(kb: String) {
+            clock.advance(10_000)
+            val group = mutableListOf(meta(tag = "a"), full(tag = "a"))
+            if (kb != "none") group.add(keyboard(open = kb == "open"))
+            buffer.add(session, group)
+        }
+        snapshot("open")
+        assertTrue(buffer.cut(session) != null)
+        snapshot("open")
+        assertNull("the same keyboard again is state", buffer.cut(session))
+        snapshot("closed")
+        assertTrue("open -> closed is news", buffer.cut(session) != null)
+        snapshot("none")
+        assertNull("no keyboard event is a closed keyboard, same as before", buffer.cut(session))
+        snapshot("open")
+        assertTrue("closed -> open is news", buffer.cut(session) != null)
+        snapshot("none")
+        assertTrue("open -> no keyboard event is news", buffer.cut(session) != null)
+        snapshot("open")
+        assertTrue(buffer.cut(session) != null)
+        clock.advance(10_000)
+        // Two snapshots in one group, the first with no keyboard: closed, then open again.
+        buffer.add(session, listOf(meta(tag = "a"), full(tag = "a"), meta(tag = "a"), full(tag = "a"), keyboard()))
+        assertTrue("open -> closed -> open is news", buffer.cut(session) != null)
+        clock.advance(10_000)
+        val taller = keyboard().apply { getJSONObject("data").getJSONObject("payload").put("height", 260) }
+        buffer.add(session, listOf(meta(tag = "a"), full(tag = "a"), taller))
+        assertTrue("another height is another keyboard", buffer.cut(session) != null)
+    }
+
+    @Test
+    fun `a keyboard event not glued to a full snapshot stays activity`() {
+        val buffer = ErrorBuffer(clock)
+        buffer.snapshot("a")
+        clock.advance(1_000)
+        // Same segment, no activity yet, but a later capture: a real opening.
+        buffer.add(session, listOf(keyboard()))
+        clock.advance(30_000)
+        assertTrue(buffer.checkoutDue())
+    }
+
     @Test
     fun `a second cut within 5 s waits for the rest of the interval`() {
         val buffer = ErrorBuffer(clock)
