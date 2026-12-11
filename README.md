@@ -38,7 +38,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.cohorly-io.cohorly-android:cohorly-android:v0.6.0")
+    implementation("com.github.cohorly-io.cohorly-android:cohorly-android:v0.6.1")
 }
 ```
 
@@ -51,7 +51,7 @@ cd sdks/android
 
 ```kotlin
 dependencies {
-    implementation("com.cohorly:cohorly-android:0.6.0") // mavenLocal()
+    implementation("com.cohorly:cohorly-android:0.6.1") // mavenLocal()
 }
 ```
 
@@ -363,9 +363,9 @@ app without it carries no replay code:
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.cohorly-io.cohorly-android:cohorly-android:v0.6.0")
-    implementation("com.github.cohorly-io.cohorly-android:cohorly-android-replay:v0.6.0")
-    // or, from mavenLocal(): com.cohorly:cohorly-android-replay:0.6.0
+    implementation("com.github.cohorly-io.cohorly-android:cohorly-android:v0.6.1")
+    implementation("com.github.cohorly-io.cohorly-android:cohorly-android-replay:v0.6.1")
+    // or, from mavenLocal(): com.cohorly:cohorly-android-replay:0.6.1
 }
 ```
 

@@ -407,10 +407,7 @@ class WireframeBuilderTest {
     // MARK: GradientDrawable stroke (VEL-2174)
 
     /** The window at [density] px per dp, its gradient strokes read by [strokeOf]. */
-    private fun buildWith(
-        density: Float = 2f,
-        strokeOf: (GradientDrawable) -> GradientStroke? = GradientStrokeReader::read,
-    ): JSONObject {
+    private fun buildWith(density: Float = 2f, strokeOf: ((GradientDrawable) -> GradientStroke?)? = null): JSONObject {
         idleMain()
         val builder = WireframeBuilder(ids, maskAllImages = true, strokeOf = strokeOf).apply { this.density = density }
         return requireNotNull(builder.window(activity.root, secure = false)).toJson()
@@ -572,16 +569,103 @@ class WireframeBuilderTest {
     fun `a stroke color with some alpha is its RGB, like background colors`() {
         val view = add(View(activity).apply { background = stroked(4, 0x80112233.toInt()) })
 
-        assertEquals("#112233", find(buildWith(), view).style().getString("borderColor"))
+        // Read from premultiplied pixels: each channel within 1 of the stroke's.
+        val border = Color.parseColor(find(buildWith(), view).style().getString("borderColor"))
+        assertEquals(0x11.toDouble(), Color.red(border).toDouble(), 1.0)
+        assertEquals(0x22.toDouble(), Color.green(border).toDouble(), 1.0)
+        assertEquals(0x33.toDouble(), Color.blue(border).toDouble(), 1.0)
     }
 
     @Test
-    fun `the reflection reads the stroke's width and color, null without one`() {
-        val stroke = requireNotNull(GradientStrokeReader.read(stroked(7, 0xFF445566.toInt())))
+    fun `the sampler reads the stroke's width and color, null without one`() {
+        val sampler = GradientStrokeSampler()
+        val stroke = requireNotNull(sampler.read(stroked(7, 0xFF445566.toInt())))
         assertEquals(7f, stroke.widthPx)
         assertEquals(0xFF445566.toInt(), stroke.color)
 
-        assertNull(GradientStrokeReader.read(GradientDrawable().apply { setColor(Color.WHITE) }))
+        assertNull(sampler.read(GradientDrawable().apply { setColor(Color.WHITE) }))
+    }
+
+    @Test
+    fun `a dashed stroke is read with its width and color`() {
+        val dashed = GradientDrawable().apply { setStroke(5, 0xFF336699.toInt(), 6f, 6f) }
+
+        val stroke = requireNotNull(GradientStrokeSampler().read(dashed))
+
+        assertEquals(5f, stroke.widthPx)
+        assertEquals(0xFF336699.toInt(), stroke.color)
+    }
+
+    @Test
+    fun `a dashed stroke with a gap on the middle row is read from a dash of its side`() {
+        // 10 px dashes every 60 px: the left side has one dash near the bottom, the middle row is a gap.
+        val dashed = GradientDrawable().apply { setStroke(4, 0xFF336699.toInt(), 10f, 50f) }
+
+        val stroke = requireNotNull(GradientStrokeSampler().read(dashed))
+
+        assertEquals(4f, stroke.widthPx)
+        assertEquals(0xFF336699.toInt(), stroke.color)
+    }
+
+    @Test
+    fun `a semitransparent stroke keeps each channel within one`() {
+        val stroke = requireNotNull(GradientStrokeSampler().read(stroked(6, 0x80112233.toInt())))
+
+        assertEquals(0x80.toDouble(), Color.alpha(stroke.color).toDouble(), 1.0)
+        assertEquals(0x11.toDouble(), Color.red(stroke.color).toDouble(), 1.0)
+        assertEquals(0x22.toDouble(), Color.green(stroke.color).toDouble(), 1.0)
+        assertEquals(0x33.toDouble(), Color.blue(stroke.color).toDouble(), 1.0)
+    }
+
+    @Test
+    fun `a color state list stroke follows the drawable's state`() {
+        val colors = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()),
+            intArrayOf(0xFFAA0000.toInt(), 0xFF0000AA.toInt()),
+        )
+        val drawable = GradientDrawable().apply { setStroke(4, colors) }
+        val sampler = GradientStrokeSampler()
+
+        assertEquals(0xFF0000AA.toInt(), requireNotNull(sampler.read(drawable)).color)
+        drawable.state = intArrayOf(android.R.attr.state_pressed)
+        assertEquals(0xFFAA0000.toInt(), requireNotNull(sampler.read(drawable)).color)
+    }
+
+    @Test
+    fun `reading leaves the original drawable as it was`() {
+        val drawable = stroked(6, 0xFF112233.toInt(), fill = 0xFF00AA00.toInt()).apply {
+            cornerRadius = 9f
+        }
+
+        GradientStrokeSampler().read(drawable)
+
+        assertEquals(0xFF00AA00.toInt(), drawable.color?.defaultColor)
+        assertEquals(9f, drawable.cornerRadius)
+    }
+
+    @Test
+    fun `a dashed stroke whose left side is all gap has no border, not the top dash's length`() {
+        // One 10 px dash from the top-left corner along the top side, the rest of the outline is gap.
+        val dashed = GradientDrawable().apply { setStroke(4, 0xFF336699.toInt(), 10f, 230f) }
+
+        assertNull(GradientStrokeSampler().read(dashed))
+    }
+
+    @Test
+    fun `a stroke as wide as half the sample or more is ambiguous, so null`() {
+        assertEquals(31f, requireNotNull(GradientStrokeSampler().read(stroked(31, 0xFF112233.toInt()))).widthPx)
+        assertNull(GradientStrokeSampler().read(stroked(32, 0xFF112233.toInt())))
+        assertNull(GradientStrokeSampler().read(stroked(40, 0xFF112233.toInt())))
+    }
+
+    @Test
+    fun `an opaque fill of another color does not change the stroke read`() {
+        val stroke = requireNotNull(
+            GradientStrokeSampler().read(stroked(5, 0xFF112233.toInt(), fill = 0xFFFF0000.toInt())),
+        )
+
+        assertEquals(5f, stroke.widthPx)
+        assertEquals(0xFF112233.toInt(), stroke.color)
     }
 
     @Test

@@ -1,6 +1,9 @@
 package com.cohorly.sample
 
 import android.app.Application
+import android.content.pm.ApplicationInfo
+import android.os.Build
+import android.os.StrictMode
 import com.cohorly.android.Cohorly
 import com.cohorly.android.core.CohorlyConfig
 import com.cohorly.android.core.replay.ReplayCaptureMode
@@ -12,6 +15,12 @@ class SampleApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Proves in a debug build that the replay recorder touches no non-SDK API (VEL-2363).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        ) {
+            StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().detectNonSdkApiUsage().penaltyLog().build())
+        }
         // Token: ./gradlew :sample:installDebug -PcohorlySampleToken=<project token>
         cohorly = Cohorly.getInstance(
             this,
